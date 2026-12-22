@@ -8,6 +8,7 @@ Point au 22 décembre 2026. ✅ = vérifié, 🟡 = probable mais non testé, �
 - ✅ Scripts : `build.sh` (fabrique les fichiers modifiés depuis `data/textures.csv`), `install.sh` (installe et garde chaque original), `restore.sh` (retour en arrière).
 - ✅ Outil `.iff` maison sous Linux (`scripts/iff.py`), sans RED MC ni Wine.
 - ✅ Premier essai : logo des 76ers remplacé par le logo SKETY, visible sur l'écran de sélection.
+- ✅ Parquets : cercle aux couleurs du drapeau (taille du rond central) et bande « MAHAMASINA » sur les 34 parquets complets, vu en match.
 
 À savoir : la « copie originale » est déjà un jeu moddé (rosters 2K26/2K27, fichiers « EDITED WITH RED MCE », mod « Nitrous Global »). SKETY part de cette base.
 
@@ -17,7 +18,9 @@ Point au 22 décembre 2026. ✅ = vérifié, 🟡 = probable mais non testé, �
 |---|---|---|
 | Logos d'équipes | `logoNNN*.iff` (1 texture) + packs `logos_large/medium/small/tiny.cdf` | ✅ remplaçables |
 | Identifiants | CRC32 du nom (`crc32("logo510")`) | ✅ |
-| Salles / terrains | `sNNN.iff` (73) et `fNNN.iff` (90), plusieurs textures par fichier | 🟡 à confirmer |
+| Parquets | `fNNN.iff` : numéro = équipe (`f000` 76ers, `f012` Jazz…), sol = une texture 4096×2048 | ✅ 34 parquets modifiables |
+| Parquets des équipes classiques | 56 autres `f*.iff` sans grande texture de sol | 🟡 à comprendre |
+| Salles (tribunes, panneaux) | `sNNN.iff`, textures lisibles (`iff.py info`) | 🟡 à explorer |
 | Menus | `gooey*.iff` (beaucoup de textures par fichier) | 🟡 |
 | Mascottes | `animations_mascot_big/small.iff`, modèles à trouver | 🔴 |
 | Musique | `jukeboxmusic.bin`, `eventmusic.bin`, format inconnu | 🔴 |
@@ -41,8 +44,8 @@ Point au 22 décembre 2026. ✅ = vérifié, 🟡 = probable mais non testé, �
 
 ## Prochaines étapes
 
-1. Étendre `iff.py` aux fichiers à plusieurs textures, puis identifier les fichiers de la salle et du parquet (`sNNN` / `fNNN`).
-2. Choisir la salle de base, et faire un parquet de test (logo au centre).
+1. ✅ Outil étendu aux fichiers à plusieurs textures, parquet de test sur les 34 parquets.
+2. Dessiner le vrai parquet de Mahamasina (propre, sans logos NBA) et le mettre sur les 34 parquets ; comprendre le sol des équipes classiques.
 3. Mettre en place les profils de mods (`normal` / `smatchin`) dans `data/` et les scripts.
 4. Choisir l'outil de roster : l'éditeur du jeu d'abord, puis Sigil 2K14 si besoin (téléchargement à valider).
 5. Étudier le format des musiques (`jukeboxmusic.bin`), et sinon essayer les outils audio de Sigil.
