@@ -1,24 +1,27 @@
 #!/usr/bin/env python3
-"""Read and replace the texture of an NBA 2K14 .iff file.
+"""Read and replace textures in NBA 2K14 .iff files and logo packs.
 
-Layout found by inspection (no official doc):
-  0x00 magic 94 EF 3B FF, 0x04 header size (LE), 0x08 end of pool data (BE),
-  0x10 pool count; a pool table of 32-byte entries
-  (hash, hash, align, size, flags, offset, stored size, 0), then the pool data,
-  then a trailer. Each pool is raw or a "ZLIB" record:
-  "ZLIB", size (BE), record size incl. this 16-byte header (BE), 0, zlib stream.
-  Pool 0 holds the texture description (fourcc at 0x08, width/height at 0x68),
-  the last pool holds the pixels: DXT data, full mip chain, linear.
+Layout found by inspection (no official doc). "rel" = self-relative pointer:
+target = position of the pointer + value - 1.
+  0x00 magic 94 EF 3B FF, 0x04 header size, 0x08 end of pool data (big endian),
+  0x10 pool count, 0x14 rel -> pool table, 0x18 file count, 0x1C rel -> file pointers.
+  Pool entry (32 bytes): hash, hash, align, size, flags, offset, stored size, 0.
+  DRAM pool (crc32 "DRAM") holds descriptions, VRAM pool (crc32 "VRAM") the pixels.
+  A pool is raw or a "ZLIB" record: "ZLIB", size (BE), record size incl. header (BE), 0, zlib.
+  File entry: crc32(name), crc32(type: TXTR, SCNE...), n, then n offsets (DRAM, VRAM).
+  Texture description (240 bytes, in DRAM, also inside SCNE scenes):
+  0x08 format (DXT1/DXT5 or a D3D number), 0x1C same format, 0x64 bits 23-27 mip count,
+  0x68 width, 0x6A height, 0x74 pixels = file VRAM offset + value - 1. Pixels are linear.
+A texture is named by the DRAM offset of its description: "f000.iff@1120".
 
 Logo packs (logos_large/medium/small/tiny.cdf) are a row of raw records:
   a 240-byte description (starting with CRC32 of the logo name), then the pixels.
   A logo is replaced in place: same size, so the pack index stays valid.
 
-shortcut: only files with one texture and two pools (logos); extend for multi-texture files (courts, menus) when needed.
-
   iff.py info   file.iff
-  iff.py export file.iff out.png
-  iff.py import file.iff image.png out.iff
+  iff.py export file.iff[@id] out.png      (or a folder ending in / for all textures)
+  iff.py import file.iff[@id] image.png out.iff
+  iff.py overlay file.iff[@id] image.png out.iff   (image laid over the current texture)
   iff.py pack-export pack.cdf logo510 out.png
   iff.py pack-import pack.cdf logo510 image.png out.cdf
 """
@@ -32,25 +35,34 @@ from pathlib import Path
 MAGIC = b"\x94\xef\x3b\xff"
 
 
+DRAM, VRAM = zlib.crc32(b"DRAM"), zlib.crc32(b"VRAM")
+FORMATS = {b"DXT1": 8, b"DXT5": 16, struct.pack("<I", 21): 0}  # 21 = A8R8G8B8 (listed, not editable)
+
+
+def rel(d, pos):
+    return pos + struct.unpack_from("<I", d, pos)[0] - 1
+
+
 def parse(d):
+    """Pools {hash: entry} and files [(name hash, type hash, [offsets])]."""
     if d[:4] != MAGIC:
         raise ValueError("not an NBA 2K14 .iff file")
-    header_size = struct.unpack_from("<I", d, 4)[0]
-    count = struct.unpack_from("<I", d, 0x10)[0]
-    # The table does not start at a fixed place (RED MC inserts a comment), so find
-    # its first entry: two equal hashes and an offset pointing right after the header.
-    for p in range(0x20, header_size - 31):
-        h1, h2, _, _, _, off, size, zero = struct.unpack_from("<8I", d, p)
-        if h1 == h2 and off == header_size and zero == 0 and size:
-            break
-    else:
-        raise ValueError("pool table not found")
-    pools = []
-    for i in range(count):
-        e = p + 32 * i
-        _, _, _, usize, _, off, size, _ = struct.unpack_from("<8I", d, e)
-        pools.append({"entry": e, "usize": usize, "off": off, "size": size})
-    return pools
+    npools, _, nfiles = struct.unpack_from("<3I", d, 0x10)
+    table = rel(d, 0x14)
+    pools = {}
+    for i in range(npools):
+        e = table + 32 * i
+        h, _, _, usize, _, off, size, _ = struct.unpack_from("<8I", d, e)
+        pools[h] = {"entry": e, "usize": usize, "off": off, "size": size}
+    ptrs = rel(d, 0x1C)
+    files = []
+    for i in range(nfiles):
+        e = rel(d, ptrs + 4 * i)
+        name, kind, n = struct.unpack_from("<3I", d, e)
+        files.append((name, kind, list(struct.unpack_from(f"<{n}I", d, e + 12))))
+    if DRAM not in pools:
+        raise ValueError("no DRAM pool")
+    return pools, files
 
 
 def pool_bytes(d, pool):
@@ -62,10 +74,13 @@ def pool_bytes(d, pool):
 
 
 def mip_size(fourcc, w, h, mips):
-    block = 16 if fourcc == b"DXT5" else 8
+    block = FORMATS[fourcc]
     total = 0
     for _ in range(mips):
-        total += max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * block
+        if block:
+            total += max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * block
+        else:
+            total += w * h * 4
         w, h = max(1, w // 2), max(1, h // 2)
     return total
 
@@ -94,11 +109,16 @@ def pack_find(d, name):
     return hits[0], fourcc, w, h, mips, mip_size(fourcc, w, h, mips)
 
 
-def to_dxt(image, fourcc, w, h, mips):
+def to_dxt(image, fourcc, w, h, mips, base=None):
+    """DXT pixels from image; with base (current pixels), image is laid over them."""
     with tempfile.TemporaryDirectory() as t:
         dst = Path(t, "tex.dds")
-        subprocess.run(["magick", image, "-background", "none", "-gravity", "center",
-                        "-resize", f"{w}x{h}", "-extent", f"{w}x{h}",
+        src = [image, "-background", "none", "-gravity", "center",
+               "-resize", f"{w}x{h}", "-extent", f"{w}x{h}"]
+        if base is not None:
+            to_png(fourcc, w, h, mips, base, str(Path(t, "base.png")))
+            src = [str(Path(t, "base.png")), "(", *src, ")", "-composite"]
+        subprocess.run(["magick", *src,
                         "-define", f"dds:compression={fourcc.lower()}",
                         "-define", f"dds:mipmaps={mips - 1}", str(dst)], check=True)
         new = dst.read_bytes()[128:]
@@ -114,18 +134,43 @@ def to_png(fourcc, w, h, mips, pixels, out):
         subprocess.run(["magick", f"{src}[0]", out], check=True)
 
 
-def texture(d):
-    pools = parse(d)
-    if len(pools) != 2:
-        raise ValueError(f"{len(pools)} pools: only single-texture files are supported")
-    fourcc, w, h = describe(pool_bytes(d, pools[0]))
-    pixels = pool_bytes(d, pools[1])
-    mips = 1
-    while mip_size(fourcc, w, h, mips) < len(pixels) and mips < 16:
-        mips += 1
-    if mip_size(fourcc, w, h, mips) != len(pixels):
-        raise ValueError("pixel data does not match width/height/format")
-    return pools, fourcc.decode(), w, h, mips, pixels
+def textures(d):
+    """All textures: dicts with id, fourcc, w, h, mips, pix (offset in VRAM), size."""
+    pools, files = parse(d)
+    dram = pool_bytes(d, pools[DRAM])
+    vram_size = pools[VRAM]["usize"] if VRAM in pools else 0
+    bases = sorted(offs[:2] for _, _, offs in files if len(offs) >= 2)
+    found = []
+    for i in range(0, len(dram) - 239, 4):
+        fourcc = dram[i + 8:i + 12]
+        if fourcc not in FORMATS or dram[i + 0x1C:i + 0x20] != fourcc:
+            continue
+        mips = struct.unpack_from("<I", dram, i + 0x64)[0] >> 23 & 0x1F
+        w, h = struct.unpack_from("<HH", dram, i + 0x68)
+        ptr = struct.unpack_from("<I", dram, i + 0x74)[0]
+        owner = [b for b in bases if b[0] <= i]
+        if not (owner and ptr & 1 and w and h and 1 <= mips <= max(w, h).bit_length()):
+            continue
+        pix = owner[-1][1] + ptr - 1
+        declared = mips
+        # Some modded files declare tiny mip levels that are not stored: keep what is there.
+        while mips > 1 and pix + mip_size(fourcc, w, h, mips) > vram_size:
+            mips -= 1
+        size = mip_size(fourcc, w, h, mips)
+        if pix + size > vram_size:
+            raise ValueError(f"texture @{i} runs past the end of VRAM")
+        found.append({"id": i, "fourcc": fourcc, "w": w, "h": h, "mips": mips,
+                      "pix": pix, "size": size, "trimmed": declared - mips})
+    return found
+
+
+def pick(d, tid):
+    texs = textures(d)
+    if tid:
+        texs = [t for t in texs if str(t["id"]) == tid]
+    if len(texs) != 1:
+        raise ValueError(f"choose one texture with @id: {[t['id'] for t in textures(d)]}")
+    return texs[0]
 
 
 def dds(fourcc, w, h, mips, pixels):
@@ -136,28 +181,34 @@ def dds(fourcc, w, h, mips, pixels):
     return head + pixfmt + caps + pixels
 
 
-def replace_pixels(d, pools, new):
-    last = pools[-1]
+def replace_texture(d, tex, new):
+    pools, _ = parse(d)
+    pool = pools[VRAM]
     end = struct.unpack_from(">I", d, 8)[0]
-    if last["off"] + last["size"] != end:
-        raise ValueError("pixel pool is not the last data block")
-    if d[last["off"]:last["off"] + 4] == b"ZLIB":  # keep the original storage mode
-        z = zlib.compress(new, 9)
-        stored = b"ZLIB" + struct.pack(">III", len(new), 16 + len(z), 0) + z
+    if pool["off"] + pool["size"] != end:
+        raise ValueError("VRAM pool is not the last data block")
+    vram = bytearray(pool_bytes(d, pool))
+    if len(new) != tex["size"]:
+        raise ValueError("new texture has the wrong size")
+    vram[tex["pix"]:tex["pix"] + tex["size"]] = new
+    if d[pool["off"]:pool["off"] + 4] == b"ZLIB":  # keep the original storage mode
+        z = zlib.compress(bytes(vram), 9)
+        stored = b"ZLIB" + struct.pack(">III", len(vram), 16 + len(z), 0) + z
     else:
-        stored = new
-    out = bytearray(d[:last["off"]] + stored + d[end:])
-    struct.pack_into("<I", out, last["entry"] + 12, len(new))
-    struct.pack_into("<I", out, last["entry"] + 24, len(stored))
-    struct.pack_into(">I", out, 8, last["off"] + len(stored))
+        stored = bytes(vram)
+    out = bytearray(d[:pool["off"]] + stored + d[end:])
+    struct.pack_into("<I", out, pool["entry"] + 24, len(stored))
+    struct.pack_into(">I", out, 8, pool["off"] + len(stored))
     return bytes(out)
 
 
 def main(argv):
-    cmds = {"info": 2, "export": 3, "import": 4, "pack-export": 4, "pack-import": 5}
+    cmds = {"info": 2, "export": 3, "import": 4, "overlay": 4, "pack-export": 4, "pack-import": 5}
     if not argv or cmds.get(argv[0]) != len(argv):
         sys.exit(__doc__)
-    cmd, d = argv[0], Path(argv[1]).read_bytes()
+    cmd = argv[0]
+    path, _, tid = argv[1].partition("@")
+    d = Path(path).read_bytes()
     if cmd.startswith("pack-"):
         off, fourcc, w, h, mips, size = pack_find(d, argv[2])
         fourcc = fourcc.decode()
@@ -171,18 +222,34 @@ def main(argv):
         Path(argv[4]).write_bytes(out)
         print(f"wrote {argv[4]} ({argv[2]}, {fourcc} {w}x{h})")
         return
-    pools, fourcc, w, h, mips, pixels = texture(d)
     if cmd == "info":
-        print(f"{fourcc} {w}x{h}, {mips} mips, pools: {pools}")
-    elif cmd == "export":
-        to_png(fourcc, w, h, mips, pixels, argv[2])
+        for t in textures(d):
+            fmt = t["fourcc"].decode() if t["fourcc"].isalnum() else "ARGB"
+            trim = f" ({t['trimmed']} missing)" if t["trimmed"] else ""
+            print(f"@{t['id']}: {fmt} {t['w']}x{t['h']}, {t['mips']} mips{trim}")
+        return
+    if cmd == "export" and argv[2].endswith("/"):
+        Path(argv[2]).mkdir(parents=True, exist_ok=True)
+        texs = [t for t in textures(d) if t["fourcc"] in (b"DXT1", b"DXT5")]
     else:
-        new = to_dxt(argv[2], fourcc, w, h, mips)
-        out = replace_pixels(d, pools, new)
-        if texture(out)[5] != new:  # re-read our own output before writing it
+        texs = [pick(d, tid)]
+    vram = pool_bytes(d, parse(d)[0][VRAM])
+    for t in texs:
+        if t["fourcc"] not in (b"DXT1", b"DXT5"):
+            sys.exit(f"@{t['id']}: only DXT1/DXT5 textures can be exported or replaced")
+        fourcc, w, h, mips = t["fourcc"].decode(), t["w"], t["h"], t["mips"]
+        if cmd == "export":
+            out = Path(argv[2], f"{Path(path).stem}@{t['id']}.png") if argv[2].endswith("/") else argv[2]
+            to_png(fourcc, w, h, mips, vram[t["pix"]:t["pix"] + t["size"]], str(out))
+            continue
+        cur = vram[t["pix"]:t["pix"] + t["size"]]
+        new = to_dxt(argv[2], fourcc, w, h, mips, cur if cmd == "overlay" else None)
+        out = replace_texture(d, t, new)
+        back = pool_bytes(out, parse(out)[0][VRAM])
+        if back[t["pix"]:t["pix"] + t["size"]] != new or len(textures(out)) != len(textures(d)):
             sys.exit("self-check failed: output does not read back")
         Path(argv[3]).write_bytes(out)
-        print(f"wrote {argv[3]} ({fourcc} {w}x{h})")
+        print(f"wrote {argv[3]} (@{t['id']}, {fourcc} {w}x{h})")
 
 
 if __name__ == "__main__":
