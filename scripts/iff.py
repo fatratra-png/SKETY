@@ -10,11 +10,17 @@ Layout found by inspection (no official doc):
   Pool 0 holds the texture description (fourcc at 0x08, width/height at 0x68),
   the last pool holds the pixels: DXT data, full mip chain, linear.
 
+Logo packs (logos_large/medium/small/tiny.cdf) are a row of raw records:
+  a 240-byte description (starting with CRC32 of the logo name), then the pixels.
+  A logo is replaced in place: same size, so the pack index stays valid.
+
 shortcut: only files with one texture and two pools (logos); extend for multi-texture files (courts, menus) when needed.
 
   iff.py info   file.iff
   iff.py export file.iff out.png
   iff.py import file.iff image.png out.iff
+  iff.py pack-export pack.cdf logo510 out.png
+  iff.py pack-import pack.cdf logo510 image.png out.cdf
 """
 import struct
 import subprocess
@@ -55,22 +61,69 @@ def pool_bytes(d, pool):
     return data
 
 
-def texture(d):
-    pools = parse(d)
-    if len(pools) != 2:
-        raise ValueError(f"{len(pools)} pools: only single-texture files are supported")
-    meta = pool_bytes(d, pools[0])
+def mip_size(fourcc, w, h, mips):
+    block = 16 if fourcc == b"DXT5" else 8
+    total = 0
+    for _ in range(mips):
+        total += max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * block
+        w, h = max(1, w // 2), max(1, h // 2)
+    return total
+
+
+def describe(meta):
     fourcc = meta[8:12]
     if fourcc not in (b"DXT1", b"DXT5"):
         raise ValueError(f"unsupported texture format {fourcc!r}")
     w, h = struct.unpack_from("<HH", meta, 0x68)
+    return fourcc, w, h
+
+
+def pack_find(d, name):
+    """Offset, fourcc, width, height, mips and pixel size of a logo in a .cdf pack."""
+    key = struct.pack("<I", zlib.crc32(name.encode()))
+    hits, i = [], d.find(key)
+    while i >= 0:
+        if d[i + 8:i + 12] in (b"DXT1", b"DXT5") and d[i + 0x1C:i + 0x20] == d[i + 8:i + 12]:
+            hits.append(i)
+        i = d.find(key, i + 1)
+    if len(hits) != 1:
+        raise ValueError(f"{name}: {len(hits)} records found in pack, expected 1")
+    fourcc, w, h = describe(d[hits[0]:hits[0] + 240])
+    # shortcut: assumes a full mip chain down to 1x1 (true for the logo packs checked).
+    mips = max(w, h).bit_length()
+    return hits[0], fourcc, w, h, mips, mip_size(fourcc, w, h, mips)
+
+
+def to_dxt(image, fourcc, w, h, mips):
+    with tempfile.TemporaryDirectory() as t:
+        dst = Path(t, "tex.dds")
+        subprocess.run(["magick", image, "-background", "none", "-gravity", "center",
+                        "-resize", f"{w}x{h}", "-extent", f"{w}x{h}",
+                        "-define", f"dds:compression={fourcc.lower()}",
+                        "-define", f"dds:mipmaps={mips - 1}", str(dst)], check=True)
+        new = dst.read_bytes()[128:]
+    if len(new) != mip_size(fourcc.encode(), w, h, mips):
+        sys.exit(f"converted texture has the wrong size ({len(new)} bytes)")
+    return new
+
+
+def to_png(fourcc, w, h, mips, pixels, out):
+    with tempfile.TemporaryDirectory() as t:
+        src = Path(t, "tex.dds")
+        src.write_bytes(dds(fourcc, w, h, mips, pixels))
+        subprocess.run(["magick", f"{src}[0]", out], check=True)
+
+
+def texture(d):
+    pools = parse(d)
+    if len(pools) != 2:
+        raise ValueError(f"{len(pools)} pools: only single-texture files are supported")
+    fourcc, w, h = describe(pool_bytes(d, pools[0]))
     pixels = pool_bytes(d, pools[1])
-    block = 16 if fourcc == b"DXT5" else 8
-    mips, total, mw, mh = 0, 0, w, h
-    while total < len(pixels):
-        total += max(1, (mw + 3) // 4) * max(1, (mh + 3) // 4) * block
-        mips, mw, mh = mips + 1, max(1, mw // 2), max(1, mh // 2)
-    if total != len(pixels):
+    mips = 1
+    while mip_size(fourcc, w, h, mips) < len(pixels) and mips < 16:
+        mips += 1
+    if mip_size(fourcc, w, h, mips) != len(pixels):
         raise ValueError("pixel data does not match width/height/format")
     return pools, fourcc.decode(), w, h, mips, pixels
 
@@ -101,27 +154,30 @@ def replace_pixels(d, pools, new):
 
 
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ("info", "export", "import"):
+    cmds = {"info": 2, "export": 3, "import": 4, "pack-export": 4, "pack-import": 5}
+    if not argv or cmds.get(argv[0]) != len(argv):
         sys.exit(__doc__)
-    d = Path(argv[1]).read_bytes()
+    cmd, d = argv[0], Path(argv[1]).read_bytes()
+    if cmd.startswith("pack-"):
+        off, fourcc, w, h, mips, size = pack_find(d, argv[2])
+        fourcc = fourcc.decode()
+        start = off + 240
+        if cmd == "pack-export":
+            to_png(fourcc, w, h, mips, d[start:start + size], argv[3])
+            return
+        new = to_dxt(argv[3], fourcc, w, h, mips)
+        out = d[:start] + new + d[start + size:]
+        assert len(out) == len(d) and pack_find(out, argv[2])[0] == off
+        Path(argv[4]).write_bytes(out)
+        print(f"wrote {argv[4]} ({argv[2]}, {fourcc} {w}x{h})")
+        return
     pools, fourcc, w, h, mips, pixels = texture(d)
-    if argv[0] == "info":
+    if cmd == "info":
         print(f"{fourcc} {w}x{h}, {mips} mips, pools: {pools}")
-    elif argv[0] == "export":
-        with tempfile.TemporaryDirectory() as t:
-            src = Path(t, "tex.dds")
-            src.write_bytes(dds(fourcc, w, h, mips, pixels))
-            subprocess.run(["magick", f"{src}[0]", argv[2]], check=True)
+    elif cmd == "export":
+        to_png(fourcc, w, h, mips, pixels, argv[2])
     else:
-        with tempfile.TemporaryDirectory() as t:
-            dst = Path(t, "tex.dds")
-            subprocess.run(["magick", argv[2], "-background", "none", "-gravity", "center",
-                            "-resize", f"{w}x{h}", "-extent", f"{w}x{h}",
-                            "-define", f"dds:compression={fourcc.lower()}",
-                            "-define", f"dds:mipmaps={mips - 1}", str(dst)], check=True)
-            new = dst.read_bytes()[128:]
-        if len(new) != len(pixels):
-            sys.exit(f"converted texture is {len(new)} bytes, expected {len(pixels)}")
+        new = to_dxt(argv[2], fourcc, w, h, mips)
         out = replace_pixels(d, pools, new)
         if texture(out)[5] != new:  # re-read our own output before writing it
             sys.exit("self-check failed: output does not read back")
