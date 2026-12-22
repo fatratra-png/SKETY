@@ -76,6 +76,12 @@ for zipped in (True, False):
     assert iff.pool_bytes(out, iff.parse(out)[0][iff.VRAM]) == old + new + b"\x04" * 112
     assert len(iff.textures(out)) == 3
 
+# A wrong "end of data" field (seen in a modded file) must not block a raw replacement.
+d = bytearray(make(dram, vram, files, zipped=False))
+struct.pack_into(">I", d, 8, 5)
+out = iff.replace_texture(bytes(d), iff.textures(bytes(d))[0], new)
+assert iff.pool_bytes(out, iff.parse(out)[0][iff.VRAM])[:112] == new
+
 try:
     iff.textures(b"nope" + d[4:])
     raise AssertionError("bad magic accepted")
