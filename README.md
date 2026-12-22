@@ -35,17 +35,23 @@ scripts/test_iff.py             # vérifie l'outil .iff sur un faux fichier
 
 ## Outil .iff
 
-`scripts/iff.py` lit et remplace la texture d'un .iff à une seule texture (les logos) :
+`scripts/iff.py` lit et remplace les textures des .iff (logos, parquets, salles…) et des packs de logos :
 
 ```sh
-scripts/iff.py info   game/logo000.iff
-scripts/iff.py export game/logo000.iff logo.png
+scripts/iff.py info   game/f000.iff                 # liste les textures : @1120: DXT5 4096x2048…
+scripts/iff.py export game/f000.iff@1120 sol.png    # une texture
+scripts/iff.py export game/f000.iff out/            # toutes les textures
 scripts/iff.py import game/logo000.iff mon-logo.png build/logo000.iff
+scripts/iff.py overlay game/f000.iff@1120 calque.png build/f000.iff   # pose une image transparente par-dessus
 scripts/iff.py pack-export game/logos_large.cdf logo510 logo.png
 scripts/iff.py pack-import game/logos_large.cdf logo510 mon-logo.png build/logos_large.cdf
 ```
 
-Les logos des menus sont dans les packs `logos_large/medium/small/tiny.cdf`. Dans `data/textures.csv`, une cible de pack s'écrit `logos_large.cdf:logo510`.
-Un logo d'équipe existe en plusieurs exemplaires : les `.iff` (`logo510.iff`, `logo510x.iff`…) et une entrée dans chaque pack.
+Une texture est désignée par `fichier@id` (l'id vient de `info`). Le format est décrit en tête de `iff.py`.
 
-Besoin : Python 3 et ImageMagick (`magick`). Le format est décrit en tête du fichier.
+`data/textures.csv` : `cible,image[,overlay]`, la cible étant `logo510.iff`, `f000.iff@1120` ou `logos_large.cdf:logo510`.
+`overlay` garde la texture d'origine et pose notre image dessus : nos sources restent à nous, et aucun fichier du jeu n'entre dans Git.
+
+Fichiers repérés : `logoNNN*.iff` et `logos_*.cdf` (logos d'équipes, CRC32 du nom), `fNNN.iff` (parquets : `f000` = 76ers, texture du sol `@1120`), `sNNN.iff` (salles).
+
+Besoin : Python 3 et ImageMagick (`magick`).
