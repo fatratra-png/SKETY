@@ -25,8 +25,22 @@ Elle est séparée de la bouteille NBA2K14 : les sauvegardes de l'original ne so
 Jeu fermé :
 
 ```sh
+scripts/build.sh                # fabrique build/* d'après data/textures.csv (fichier du jeu,image source)
 scripts/install.sh              # copie build/* dans game/, sauvegarde chaque original dans backups/
 scripts/restore.sh              # remet tous les originaux
 scripts/restore.sh logo000a.iff # remet un seul fichier
-scripts/test.sh                 # vérifie les deux scripts sur un faux dossier
+scripts/test.sh                 # vérifie install/restore sur un faux dossier
+scripts/test_iff.py             # vérifie l'outil .iff sur un faux fichier
 ```
+
+## Outil .iff
+
+`scripts/iff.py` lit et remplace la texture d'un .iff à une seule texture (les logos) :
+
+```sh
+scripts/iff.py info   game/logo000.iff
+scripts/iff.py export game/logo000.iff logo.png
+scripts/iff.py import game/logo000.iff mon-logo.png build/logo000.iff
+```
+
+Besoin : Python 3 et ImageMagick (`magick`). Le format est décrit en tête du fichier.
