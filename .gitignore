@@ -1,6 +1,7 @@
 # NBA 2K14 game files: never in Git, even modified
 /game/
 /backups/
+/build/
 *.iff
 *.cdf
 *.bin
