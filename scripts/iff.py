@@ -120,7 +120,8 @@ def to_dxt(image, fourcc, w, h, mips, base=None):
             src = [str(Path(t, "base.png")), "(", *src, ")", "-composite"]
         subprocess.run(["magick", *src,
                         "-define", f"dds:compression={fourcc.lower()}",
-                        "-define", f"dds:mipmaps={mips - 1}", str(dst)], check=True)
+                        "-define", f"dds:mipmaps={mips - 1}",
+                        "-define", "dds:fast-mipmaps=true", str(dst)], check=True)
         new = dst.read_bytes()[128:]
     if len(new) != mip_size(fourcc.encode(), w, h, mips):
         sys.exit(f"converted texture has the wrong size ({len(new)} bytes)")
@@ -184,9 +185,7 @@ def dds(fourcc, w, h, mips, pixels):
 def replace_texture(d, tex, new):
     pools, _ = parse(d)
     pool = pools[VRAM]
-    end = struct.unpack_from(">I", d, 8)[0]
-    if pool["off"] + pool["size"] != end:
-        raise ValueError("VRAM pool is not the last data block")
+    end = pool["off"] + pool["size"]
     vram = bytearray(pool_bytes(d, pool))
     if len(new) != tex["size"]:
         raise ValueError("new texture has the wrong size")
@@ -196,9 +195,15 @@ def replace_texture(d, tex, new):
         stored = b"ZLIB" + struct.pack(">III", len(vram), 16 + len(z), 0) + z
     else:
         stored = bytes(vram)
+    delta = len(stored) - pool["size"]
     out = bytearray(d[:pool["off"]] + stored + d[end:])
     struct.pack_into("<I", out, pool["entry"] + 24, len(stored))
-    struct.pack_into(">I", out, 8, pool["off"] + len(stored))
+    for other in pools.values():  # pools stored after this one move by delta
+        if other["off"] > pool["off"]:
+            struct.pack_into("<I", out, other["entry"] + 20, other["off"] + delta)
+    # 0x08 is wrong in some modded files: only follow it when it was right.
+    if delta and struct.unpack_from(">I", d, 8)[0] >= end:
+        struct.pack_into(">I", out, 8, struct.unpack_from(">I", d, 8)[0] + delta)
     return bytes(out)
 
 
