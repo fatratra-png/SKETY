@@ -54,4 +54,9 @@ Une texture est désignée par `fichier@id` (l'id vient de `info`). Le format es
 
 Fichiers repérés : `logoNNN*.iff` et `logos_*.cdf` (logos d'équipes, CRC32 du nom), `fNNN.iff` (parquets : `f000` = 76ers, texture du sol `@1120`), `sNNN.iff` (salles).
 
-Besoin : Python 3 et ImageMagick (`magick`).
+## Parquet
+
+`scripts/court.py assets/courts/mahamasina.jpg` dessine le parquet de Mahamasina (couleurs et dimensions en tête du fichier), puis `build.sh` le pose sur les 34 parquets.
+La géométrie vient du parquet des 76ers, mesuré en pixels. Le jeu dessine lui-même la ligne à 3 points et le contour du rond central.
+
+Besoin : Python 3 avec Pillow et numpy (pour `court.py`), et ImageMagick (`magick`).
