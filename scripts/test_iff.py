@@ -49,4 +49,21 @@ try:
     raise AssertionError("bad magic accepted")
 except ValueError:
     pass
+# Logo pack: records found by CRC32 of the name, replaced in place.
+def record(name, px):
+    meta = bytearray(240)
+    struct.pack_into("<I", meta, 0, zlib.crc32(name))
+    meta[8:12] = meta[0x1C:0x20] = b"DXT5"
+    struct.pack_into("<HH", meta, 0x68, 8, 8)
+    return bytes(meta) + px
+
+
+pack = record(b"logo001", old) + record(b"logo510", old)
+off, fourcc, w, h, mips, size = iff.pack_find(pack, "logo510")
+assert (off, fourcc, w, h, mips, size) == (352, b"DXT5", 8, 8, 4, 112)
+try:
+    iff.pack_find(pack, "logo999")
+    raise AssertionError("missing logo accepted")
+except ValueError:
+    pass
 print("OK")

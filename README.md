@@ -25,7 +25,7 @@ Elle est séparée de la bouteille NBA2K14 : les sauvegardes de l'original ne so
 Jeu fermé :
 
 ```sh
-scripts/build.sh                # fabrique build/* d'après data/textures.csv (fichier du jeu,image source)
+scripts/build.sh                # refait build/ d'après data/textures.csv (cible,image source)
 scripts/install.sh              # copie build/* dans game/, sauvegarde chaque original dans backups/
 scripts/restore.sh              # remet tous les originaux
 scripts/restore.sh logo000a.iff # remet un seul fichier
@@ -41,6 +41,11 @@ scripts/test_iff.py             # vérifie l'outil .iff sur un faux fichier
 scripts/iff.py info   game/logo000.iff
 scripts/iff.py export game/logo000.iff logo.png
 scripts/iff.py import game/logo000.iff mon-logo.png build/logo000.iff
+scripts/iff.py pack-export game/logos_large.cdf logo510 logo.png
+scripts/iff.py pack-import game/logos_large.cdf logo510 mon-logo.png build/logos_large.cdf
 ```
+
+Les logos des menus sont dans les packs `logos_large/medium/small/tiny.cdf`. Dans `data/textures.csv`, une cible de pack s'écrit `logos_large.cdf:logo510`.
+Un logo d'équipe existe en plusieurs exemplaires : les `.iff` (`logo510.iff`, `logo510x.iff`…) et une entrée dans chaque pack.
 
 Besoin : Python 3 et ImageMagick (`magick`). Le format est décrit en tête du fichier.
